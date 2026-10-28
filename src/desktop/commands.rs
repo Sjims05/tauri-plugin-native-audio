@@ -180,6 +180,12 @@ pub fn dispose(audio: State<'_, DesktopAudio>) {
     audio.dispose();
 }
 
+/// Stops playback, empties the queue and forgets the saved one.
+#[tauri::command]
+pub fn clear(audio: State<'_, DesktopAudio>) {
+    audio.clear();
+}
+
 /// What the device can play on its audio chip (Android's offload): nothing on a computer.
 #[tauri::command]
 pub fn get_offload_support() -> Value {
@@ -358,6 +364,7 @@ pub fn handler<R: tauri::Runtime>() -> impl Fn(tauri::ipc::Invoke<R>) -> bool + 
         get_queue,
         restore_last_queue,
         dispose,
+        clear,
         set_shuffle,
         set_repeat_mode,
         add_to_queue,

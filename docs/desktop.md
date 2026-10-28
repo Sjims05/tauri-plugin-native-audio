@@ -95,7 +95,8 @@ In the app's data folder (Tauri's `app_data_dir`), under `native-audio/`, as JSO
 | `item-progress.json` | [Listening progress](syncing.md#listening-progress) |
 | `progress-checkpoint.json` | The [progress checkpoint](syncing.md#progress-checkpoint) |
 
-`dispose()` stops playback and empties the queue, but keeps the saved queue for `restoreLastQueue()`.
+`dispose()` stops playback and empties the queue, but keeps the saved queue for `restoreLastQueue()`; `clear()` forgets
+it too.
 
 ## Not on desktop
 

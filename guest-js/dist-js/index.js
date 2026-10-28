@@ -51,6 +51,8 @@ export const addStateListener = async (handler) => {
 export const setOptions = async (options) => await call('set_options', options);
 /** Stops playback and empties the queue. The saved queue stays, for `restoreLastQueue()`. */
 export const dispose = async () => await call('dispose');
+/** Stops playback, empties the queue and forgets the saved one: nothing comes back at the next start. */
+export const clear = async () => await call('clear');
 // ---- The queue
 /** A queue with a single item. */
 export const setSource = async (payload) => await call('set_source', payload);

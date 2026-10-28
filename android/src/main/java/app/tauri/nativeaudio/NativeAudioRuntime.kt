@@ -1167,6 +1167,12 @@ object NativeAudioRuntime {
         emitState()
     }
 
+    /** Like `dispose`, and the saved queue is forgotten too: nothing comes back at the next start. */
+    fun clear(context: Context) {
+        dispose(context)
+        QueueSnapshotStore.clear(context.applicationContext)
+    }
+
     fun setLibrary(context: Context, library: JSONObject) {
         val before = MediaLibraryStore.get(context).folders.keys
         MediaLibraryStore.set(context, library)

@@ -416,6 +416,9 @@ export const setOptions = async (options: NativeAudioOptions): Promise<void> => 
 /** Stops playback and empties the queue. The saved queue stays, for `restoreLastQueue()`. */
 export const dispose = async (): Promise<void> => await call('dispose');
 
+/** Stops playback, empties the queue and forgets the saved one: nothing comes back at the next start. */
+export const clear = async (): Promise<void> => await call('clear');
+
 // ---- The queue
 
 /** A queue with a single item. */

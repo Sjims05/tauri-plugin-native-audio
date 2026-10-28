@@ -799,6 +799,17 @@ class NativeAudioPlugin(private val activity: Activity) : Plugin(activity) {
     }
 
     @Command
+    fun clear(invoke: Invoke) {
+        runCatching {
+            NativeAudioRuntime.clear(activity.applicationContext)
+        }.onSuccess {
+            invoke.resolve()
+        }.onFailure {
+            invoke.reject(it.message ?: "clear failed")
+        }
+    }
+
+    @Command
     fun dispose(invoke: Invoke) {
         runCatching {
             NativeAudioRuntime.dispose(activity.applicationContext)

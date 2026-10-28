@@ -381,6 +381,18 @@ impl<R: Runtime> NativeAudio<R> {
         self.mobile_control("play")
     }
 
+    /// Stops playback, empties the queue and forgets the saved one (nothing to restore at the next start): the
+    /// app's "clear the player", also from another device (a remote command, or followed playback).
+    pub fn clear(&self) -> Result<()> {
+        #[cfg(all(feature = "desktop", not(any(target_os = "android", target_os = "ios"))))]
+        {
+            self.desktop_audio().clear();
+            return Ok(());
+        }
+        #[allow(unreachable_code)]
+        self.mobile_control("clear")
+    }
+
     pub fn pause(&self) -> Result<()> {
         #[cfg(all(feature = "desktop", not(any(target_os = "android", target_os = "ios"))))]
         return self.desktop_audio().pause().map(|_| ());

@@ -322,4 +322,10 @@ impl DesktopAudio {
         // The saved queue stays, for restoreLastQueue next time.
         inner.saved_queue_revision = queue.revision();
     }
+
+    /// Like `dispose`, and the saved queue is forgotten too: nothing comes back at the next start.
+    pub fn clear(&self) {
+        self.dispose();
+        self.persist.lock().unwrap().save_queue(None);
+    }
 }

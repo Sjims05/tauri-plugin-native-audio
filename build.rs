@@ -46,6 +46,7 @@ const COMMANDS: &[&str] = &[
     "get_progress_checkpoint",
     "clear_progress_checkpoint",
     "dispose",
+    "clear",
 ];
 
 /// Marks the block this plugin owns in the app's AndroidManifest.xml.

@@ -51,6 +51,7 @@ Default permissions for the plugin
 - `allow-get-progress-checkpoint`
 - `allow-clear-progress-checkpoint`
 - `allow-dispose`
+- `allow-clear`
 
 ## Permission Table
 
@@ -187,6 +188,32 @@ Enables the cancel_sleep_timer command without any pre-configured scope.
 <td>
 
 Denies the cancel_sleep_timer command without any pre-configured scope.
+
+</td>
+</tr>
+
+<tr>
+<td>
+
+`native-audio:allow-clear`
+
+</td>
+<td>
+
+Enables the clear command without any pre-configured scope.
+
+</td>
+</tr>
+
+<tr>
+<td>
+
+`native-audio:deny-clear`
+
+</td>
+<td>
+
+Denies the clear command without any pre-configured scope.
 
 </td>
 </tr>

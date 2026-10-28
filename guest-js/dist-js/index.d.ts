@@ -348,6 +348,8 @@ export declare const addStateListener: (handler: (state: NativeAudioState) => vo
 export declare const setOptions: (options: NativeAudioOptions) => Promise<void>;
 /** Stops playback and empties the queue. The saved queue stays, for `restoreLastQueue()`. */
 export declare const dispose: () => Promise<void>;
+/** Stops playback, empties the queue and forgets the saved one: nothing comes back at the next start. */
+export declare const clear: () => Promise<void>;
 /** A queue with a single item. */
 export declare const setSource: (payload: NativeAudioSetSourcePayload) => Promise<NativeAudioState>;
 export declare const setQueue: (payload: NativeAudioSetQueuePayload) => Promise<NativeAudioState>;

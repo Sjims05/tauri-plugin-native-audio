@@ -64,6 +64,12 @@ internal object QueueSnapshotStore {
             .apply()
     }
 
+    /** Forgets the saved queue and its position (`clear`: nothing to restore next time). */
+    fun clear(context: Context) {
+        runCatching { file(context).delete() }
+        prefs(context).edit().clear().apply()
+    }
+
     fun load(context: Context): Snapshot? {
         val file = file(context)
         if (!file.exists()) return null
