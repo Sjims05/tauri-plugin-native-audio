@@ -27,6 +27,7 @@ Default permissions for the plugin
 - `allow-seek-to`
 - `allow-set-rate`
 - `allow-set-skip-interval`
+- `allow-get-offload-support`
 - `allow-set-shuffle`
 - `allow-set-repeat-mode`
 - `allow-set-library`
@@ -290,6 +291,32 @@ Enables the get_item_progress command without any pre-configured scope.
 <td>
 
 Denies the get_item_progress command without any pre-configured scope.
+
+</td>
+</tr>
+
+<tr>
+<td>
+
+`native-audio:allow-get-offload-support`
+
+</td>
+<td>
+
+Enables the get_offload_support command without any pre-configured scope.
+
+</td>
+</tr>
+
+<tr>
+<td>
+
+`native-audio:deny-get-offload-support`
+
+</td>
+<td>
+
+Denies the get_offload_support command without any pre-configured scope.
 
 </td>
 </tr>

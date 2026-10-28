@@ -24,6 +24,7 @@ permissions = [
   "allow-seek-to",
   "allow-set-rate",
   "allow-set-skip-interval",
+  "allow-get-offload-support",
   "allow-set-shuffle",
   "allow-set-repeat-mode",
   "allow-set-library",

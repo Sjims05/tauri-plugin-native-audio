@@ -423,11 +423,32 @@ class NativeAudioPlugin(private val activity: Activity) : Plugin(activity) {
                 args.volumeCurve,
                 args.previousRestartsAfterSeconds,
                 args.nextAtEnd,
+                args.offloadWithGaps,
             )
         }.onSuccess {
             invoke.resolve()
         }.onFailure {
             invoke.reject(it.message ?: "setOptions failed")
+        }
+    }
+
+    /** What this phone can play on its audio chip (offload), by format: { formats: [{ format, offload, gapless }] }. */
+    @Command
+    fun getOffloadSupport(invoke: Invoke) {
+        runCatching {
+            val formats = JSArray()
+            for (f in NativeAudioRuntime.offloadSupport()) {
+                formats.put(JSObject().apply {
+                    put("format", f.format)
+                    put("offload", f.offload)
+                    put("gapless", f.gapless)
+                })
+            }
+            JSObject().apply { put("formats", formats) }
+        }.onSuccess {
+            invoke.resolve(it)
+        }.onFailure {
+            invoke.reject(it.message ?: "getOffloadSupport failed")
         }
     }
 

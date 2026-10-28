@@ -22,6 +22,7 @@ const COMMANDS: &[&str] = &[
     "seek_to",
     "set_rate",
     "set_skip_interval",
+    "get_offload_support",
     "set_shuffle",
     "set_repeat_mode",
     "set_library",

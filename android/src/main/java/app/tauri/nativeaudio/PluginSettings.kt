@@ -18,6 +18,7 @@ private const val KEY_VOLUME_CURVE = "volume_curve"
 private const val KEY_VOLUME = "volume"
 private const val KEY_PREVIOUS_RESTARTS_AFTER_SECONDS = "previous_restarts_after_seconds"
 private const val KEY_NEXT_AT_END = "next_at_end"
+private const val KEY_OFFLOAD_WITH_GAPS = "offload_with_gaps"
 private val NEXT_AT_END_VALUES = setOf("nothing", "first")
 private val VOLUME_CURVES = setOf("linear", "quadratic", "cubic")
 private const val DEFAULT_PAUSED_KEEP_ALIVE_MINUTES = 30.0
@@ -113,6 +114,13 @@ internal object PluginSettings {
 
     fun setVolume(context: Context, value: Float) {
         prefs(context).edit().putFloat(KEY_VOLUME, value).apply()
+    }
+
+    /** Offload formats the phone can only offload with gaps between songs too (OffloadSupport). */
+    fun offloadWithGaps(context: Context): Boolean = prefs(context).getBoolean(KEY_OFFLOAD_WITH_GAPS, true)
+
+    fun setOffloadWithGaps(context: Context, value: Boolean) {
+        prefs(context).edit().putBoolean(KEY_OFFLOAD_WITH_GAPS, value).apply()
     }
 
     fun skipIntervalMs(context: Context): Long = prefs(context).getLong(KEY_SKIP_INTERVAL_MS, 0L)

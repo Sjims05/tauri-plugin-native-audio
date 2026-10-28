@@ -23,6 +23,7 @@ Android Auto starts the app in the background. Only the options passed are chang
 | `pausedKeepAliveMinutes` | `30`, any minutes ≥ 0 | ✓ | | How long the controls stay after a pause |
 | `keepAliveWhileCarConnected` | `true`, `false` | ✓ (`carSupport`) | | No time limit while Android Auto is connected |
 | `keepQueueOnStop` | `true`, `false` | ✓ | | A stop from outside the app pauses instead |
+| `offloadWithGaps` | `true`, `false` | ✓ | | Offload formats the phone can only offload with gaps between songs too |
 
 Other settings that are saved the same way have their own calls:
 
@@ -92,3 +93,11 @@ and Android Auto's player stay and playback continues where it was. Android's me
 that were paused for about 10 minutes, which would otherwise empty Android Auto's player even while
 `keepAliveWhileCarConnected` keeps the app running. Bluetooth devices and Android Auto can send a stop too. `false`
 lets a stop unload the queue.
+
+### offloadWithGaps (Android)
+
+Where the phone can, its audio chip plays the song by itself (offload) while the processor sleeps, which saves battery
+with the screen off. Some phones can offload a format only with a split-second gap between songs
+(`getOffloadSupport` says which). `true` offloads those too, gaps and all; `false` plays them the normal way, gapless.
+Formats the phone offloads gaplessly are always offloaded. FLAC is never offloaded (Android has no way to ask for it),
+and a phone with an always-on sound effect (OnePlus's, for one) offloads nothing.

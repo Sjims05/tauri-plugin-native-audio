@@ -21,6 +21,8 @@ use super::pipeline::{NextTrack, Pipeline, Step, Track};
 
 /// Seconds of audio the feeder keeps ready ahead of the output.
 const BUFFER_SECONDS: f32 = 2.0;
+/// How long the feeder waits for room when the buffer is full (well inside BUFFER_SECONDS).
+const FULL_WAIT: Duration = Duration::from_millis(40);
 
 /// Where playback is.
 #[derive(Debug, Clone)]
@@ -589,10 +591,14 @@ impl Feeder {
     }
 
     fn run(mut self, commands: Receiver<Command>) {
+        // A command that came while waiting for room in the buffer: handled first.
+        let mut waiting: Option<Command> = None;
         loop {
             // Idle (nothing to decode): wait for a command. Busy: just check for one.
             let idle = self.pipeline.is_none() && self.pending.is_empty() && !self.draining_end;
-            let command = if idle {
+            let command = if let Some(command) = waiting.take() {
+                Some(command)
+            } else if idle {
                 match commands.recv_timeout(Duration::from_millis(200)) {
                     Ok(c) => Some(c),
                     Err(RecvTimeoutError::Timeout) => None,
@@ -624,8 +630,14 @@ impl Feeder {
                 }
                 None => {}
             }
+            // Nothing written (the buffer is full: it holds BUFFER_SECONDS): wait a while for room, or for a command (a
+            // skip or a seek goes on at once). Not every 5 ms: that woke this thread 200 times a second while playing.
             if !self.fill() {
-                thread::sleep(Duration::from_millis(5));
+                match commands.recv_timeout(FULL_WAIT) {
+                    Ok(command) => waiting = Some(command),
+                    Err(RecvTimeoutError::Timeout) => {}
+                    Err(RecvTimeoutError::Disconnected) => return,
+                }
             }
         }
     }

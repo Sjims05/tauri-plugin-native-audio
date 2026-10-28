@@ -15,11 +15,15 @@ internal const val ADDED_TO_QUEUE_EXTRA = "app.tauri.nativeaudio.ADDED_TO_QUEUE"
 internal const val ARTWORK_URL_EXTRA = "app.tauri.nativeaudio.ARTWORK_URL"
 internal const val CAR_APP_META_DATA = "com.google.android.gms.car.application"
 internal const val NOTIFICATION_PERMISSION_REQUEST_CODE = 9512
-internal const val FOREGROUND_PROGRESS_TICK_MS = 100L
-internal const val BACKGROUND_PROGRESS_TICK_MS = 250L
+// How often the player's state goes to the app while playing (and its bookkeeping runs: progress, play counting). The
+// app moves the position on by itself between them, so a few a second is plenty in front; behind or with the screen
+// off nothing shows it, and each tick wakes the main thread (10 a second cost a phone ~25% of a core, measured).
+internal const val FOREGROUND_PROGRESS_TICK_MS = 500L
+internal const val BACKGROUND_PROGRESS_TICK_MS = 1_000L
 internal const val SEEK_STATE_STALE_MS = 1_500L
-internal const val PROGRESS_PERSIST_THROTTLE_MS = 1_000L
-internal const val QUEUE_POSITION_SAVE_THROTTLE_MS = 1_000L
+// How often the position is saved while playing (a write to the app's preferences each time).
+internal const val PROGRESS_PERSIST_THROTTLE_MS = 5_000L
+internal const val QUEUE_POSITION_SAVE_THROTTLE_MS = 5_000L
 internal const val AUDIO_BUFFER_MIN_US = 1_500_000
 internal const val AUDIO_BUFFER_MAX_US = 2_000_000
 internal const val DEFAULT_SLEEP_FADE_OUT_SECONDS = 10.0
@@ -115,6 +119,8 @@ class SetOptionsArgs {
     var volumeCurve: String? = null
     var previousRestartsAfterSeconds: Double? = null
     var nextAtEnd: String? = null
+    /** Offload formats the phone can only offload with gaps between songs too (OffloadSupport). */
+    var offloadWithGaps: Boolean? = null
 }
 
 @InvokeArg

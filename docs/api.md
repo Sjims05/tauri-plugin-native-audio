@@ -55,6 +55,7 @@ desktop-only (D); on the other platform those are accepted and do nothing (or re
 | `setRate(rate: number)` | Playback speed (A; rejects on desktop) |
 | `getOutputDevices(): Promise<NativeAudioOutputDevices>` | D |
 | `setOutputDevice(id: string \| null): Promise<NativeAudioOutputDevices>` | D |
+| `getOffloadSupport(): Promise<{ formats: OffloadFormat[] }>` | What the phone's audio chip can play by itself (A; empty on desktop) |
 
 **Syncing** ([guide](syncing.md))
 
@@ -159,7 +160,10 @@ type NativeAudioOptions = {
   pausedKeepAliveMinutes?: number;                        // Android, default 30
   keepAliveWhileCarConnected?: boolean;                   // Android with carSupport, default true
   keepQueueOnStop?: boolean;                              // Android, default true
+  offloadWithGaps?: boolean;                              // Android, default true
 };
+
+type OffloadFormat = { format: string; offload: boolean; gapless: boolean }; // "MP3", "AAC", "FLAC"
 
 type NativeAudioOutputDevices = {
   devices: { id: string; name: string; isDefault: boolean }[];

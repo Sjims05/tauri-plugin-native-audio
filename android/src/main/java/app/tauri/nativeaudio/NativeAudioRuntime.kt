@@ -320,6 +320,8 @@ object NativeAudioRuntime {
             exoPlayer.setAudioAttributes(audioAttributes, true)
             exoPlayer.setHandleAudioBecomingNoisy(true)
             exoPlayer.setWakeMode(C.WAKE_MODE_LOCAL)
+            // Audio offload where the phone can (OffloadSupport.kt).
+            OffloadSupport.apply(exoPlayer, PluginSettings.offloadWithGaps(ctx))
             exoPlayer.repeatMode = repeatMode
             exoPlayer.shuffleModeEnabled = shuffleEnabled
             exoPlayer.volume = gainLocked()
@@ -948,6 +950,7 @@ object NativeAudioRuntime {
         volumeCurve: String?,
         previousRestartsAfterSeconds: Double?,
         nextAtEnd: String?,
+        offloadWithGaps: Boolean? = null,
     ) {
         require(pausedKeepAliveMinutes == null || (pausedKeepAliveMinutes.isFinite() && pausedKeepAliveMinutes >= 0)) {
             "pausedKeepAliveMinutes must be >= 0"
@@ -964,9 +967,16 @@ object NativeAudioRuntime {
                 if (!sleepFading) player?.volume = gainLocked()
             }
         }
+        if (offloadWithGaps != null) {
+            PluginSettings.setOffloadWithGaps(context, offloadWithGaps)
+            tickHandler.post { synchronized(lock) { player }?.let { OffloadSupport.apply(it, offloadWithGaps) } }
+        }
         // The service re-applies its pause rules with the new values.
         tickHandler.post { onKeepAliveRulesChanged?.invoke() }
     }
+
+    /** What the phone can offload, by format (OffloadSupport). */
+    internal fun offloadSupport(): List<OffloadSupport.FormatSupport> = OffloadSupport.formats()
 
     /** Whether the phone is projecting to Android Auto (watched only with carSupport). */
     @Volatile

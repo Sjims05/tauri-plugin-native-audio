@@ -180,6 +180,12 @@ pub fn dispose(audio: State<'_, DesktopAudio>) {
     audio.dispose();
 }
 
+/// What the device can play on its audio chip (Android's offload): nothing on a computer.
+#[tauri::command]
+pub fn get_offload_support() -> Value {
+    serde_json::json!({ "formats": [] })
+}
+
 /// The previous / next media keys seek by this many seconds when above 0.
 #[tauri::command]
 pub fn set_skip_interval(audio: State<'_, DesktopAudio>, seconds: f64) -> Value {
@@ -366,6 +372,7 @@ pub fn handler<R: tauri::Runtime>() -> impl Fn(tauri::ipc::Invoke<R>) -> bool + 
         set_sleep_timer,
         cancel_sleep_timer,
         set_skip_interval,
+        get_offload_support,
         set_library,
         set_options,
         set_controls,

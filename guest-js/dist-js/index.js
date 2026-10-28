@@ -112,6 +112,11 @@ export const setRepeatMode = async (mode) => await call('set_repeat_mode', { mod
  * `0` (the default) skips whole tracks in the queue; above `0` seeks back / forward by that many seconds.
  */
 export const setSkipInterval = async (seconds) => await call('set_skip_interval', { seconds });
+/**
+ * What the device can offload, by format (MP3, AAC, FLAC). Empty on computers. With setOptions' `offloadWithGaps` off,
+ * formats it can only offload with gaps between songs play the normal way.
+ */
+export const getOffloadSupport = async () => await call('get_offload_support');
 /** Pauses playback after some minutes (fading out) or at the end of the current track. Replaces a running timer. */
 export const setSleepTimer = async (timer) => await call('set_sleep_timer', timer);
 export const cancelSleepTimer = async () => await call('cancel_sleep_timer');

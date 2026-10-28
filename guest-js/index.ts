@@ -152,6 +152,11 @@ export type NativeAudioOptions = {
    */
   nextAtEnd?: 'nothing' | 'first';
   /**
+   * Android: offload (play on the audio chip, saving battery) also the formats the phone can only offload with a
+   * split-second gap between songs (getOffloadSupport). Default true. Off: those play the normal way, gapless.
+   */
+  offloadWithGaps?: boolean;
+  /**
    * Keep tracks added with `addToQueue` when the queue repeats (repeat mode `all`). Default false:
    * they play once and are dropped when the queue starts over.
    */
@@ -499,6 +504,19 @@ export const setRepeatMode = async (mode: NativeAudioRepeatMode): Promise<Native
  */
 export const setSkipInterval = async (seconds: number): Promise<NativeAudioState> =>
   await call('set_skip_interval', { seconds });
+
+/** A format and whether the device can play it on its audio chip (Android's offload: saves battery), gaplessly or not. */
+export interface OffloadFormat {
+  format: string;
+  offload: boolean;
+  gapless: boolean;
+}
+
+/**
+ * What the device can offload, by format (MP3, AAC, FLAC). Empty on computers. With setOptions' `offloadWithGaps` off,
+ * formats it can only offload with gaps between songs play the normal way.
+ */
+export const getOffloadSupport = async (): Promise<{ formats: OffloadFormat[] }> => await call('get_offload_support');
 
 /** Pauses playback after some minutes (fading out) or at the end of the current track. Replaces a running timer. */
 export const setSleepTimer = async (timer: NativeAudioSleepTimer): Promise<NativeAudioState> =>
