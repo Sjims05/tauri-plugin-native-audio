@@ -54,6 +54,8 @@ pub struct Settings {
     pub resume_last_queue: Option<Value>,
     pub previous_restarts_after_seconds: Option<f64>,
     pub next_at_end: Option<String>,
+    /// Seconds after playback stops that the output device is let go of (negative: never).
+    pub release_output_after_seconds: Option<f64>,
 }
 
 /// The queue as saved: everything but where playback is (QueuePosition, saved far more often).

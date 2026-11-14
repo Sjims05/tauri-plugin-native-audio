@@ -16,6 +16,7 @@ impl DesktopAudio {
             }
             if inner.background_started {
                 inner.volume_unsaved = true;
+                self.nudge();
             } else {
                 self.persist.lock().unwrap().update_settings(|s| s.volume = Some(volume));
             }
@@ -49,6 +50,18 @@ impl DesktopAudio {
     pub fn set_track_progress(&self, on: bool) {
         self.inner.lock().unwrap().track_progress = on;
         self.persist.lock().unwrap().update_settings(|s| s.track_progress = Some(on));
+    }
+
+    /// releaseOutputAfterSeconds: how long after playback stops the output device is let go of (0: at once; negative:
+    /// never, it stays open once something has played).
+    pub fn set_release_output_after(&self, seconds: f64) -> Result<()> {
+        if !seconds.is_finite() {
+            return Err("releaseOutputAfterSeconds must be a number of seconds (negative: never)".into());
+        }
+        self.inner.lock().unwrap().release_output_after = release_after(Some(seconds));
+        self.persist.lock().unwrap().update_settings(|s| s.release_output_after_seconds = Some(seconds));
+        self.nudge();
+        Ok(())
     }
 
     /// Shows or hides the player in the system's media controls (and the media keys with it).

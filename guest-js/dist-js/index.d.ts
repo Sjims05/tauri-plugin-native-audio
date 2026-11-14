@@ -178,6 +178,14 @@ export type NativeAudioOptions = {
      */
     mediaControls?: boolean;
     /**
+     * Desktop: how many seconds after playback stops (a pause, the end of the queue) the output device is let go of.
+     * Until something plays again the app then isn't playing to the system: it leaves the volume mixer (and apps like
+     * SteelSeries Sonar), a wireless headset can go to sleep, and nothing wakes a hundred times a second to play
+     * silence. Playing again opens it in a moment. `0`: at once. A negative number: never (once something has played
+     * it stays open, and resuming is instant). Default 5. The output isn't opened before the first play either way.
+     */
+    releaseOutputAfterSeconds?: number;
+    /**
      * How a `setVolume` value becomes loudness. Hearing is roughly logarithmic, so with `linear` 50%
      * sounds only a little quieter; `quadratic` (the default) makes 50% about half as loud (-12 dB);
      * `cubic` gives finer control at low volumes (50% = -18 dB).

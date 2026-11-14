@@ -20,6 +20,7 @@ Android Auto starts the app in the background. Only the options passed are chang
 | `volumeCurve` | `"quadratic"`, `"cubic"`, `"linear"` | ✓ | ✓ | How a `setVolume` value becomes loudness |
 | `trackProgress` | `false`, `true` | ✓ | ✓ | Remember how far each item played, see [Syncing](syncing.md#listening-progress) |
 | `mediaControls` | `true`, `false` | | ✓ | Show the player in the system's media controls, with the media keys |
+| `releaseOutputAfterSeconds` | `5`, any seconds ≥ 0, negative: never | | ✓ | Let go of the output device this long after playback stops, see [below](#releaseoutputafterseconds-desktop) |
 | `pausedKeepAliveMinutes` | `30`, any minutes ≥ 0 | ✓ | | How long the controls stay after a pause |
 | `keepAliveWhileCarConnected` | `true`, `false` | ✓ (`carSupport`) | | No time limit while Android Auto is connected |
 | `keepQueueOnStop` | `true`, `false` | ✓ | | A stop from outside the app pauses instead |
@@ -71,6 +72,16 @@ as loud (-12 dB); `cubic` gives finer control at low volumes (50% = -18 dB). The
 
 Shows the player in the Windows media panel, macOS Now Playing or MPRIS on Linux, and lets the media keys control
 it. `false` takes it out. See [Desktop](desktop.md#media-keys-and-the-system-media-controls).
+
+### releaseOutputAfterSeconds (desktop)
+
+An open output stream is an app that's playing, to the system, even when all it plays is silence: it shows in the
+volume mixer (and in apps like SteelSeries Sonar), a wireless headset stays awake for it, and a thread wakes a
+hundred times a second to hand over the silence. So the player opens the output when something plays, and lets go of
+it this many seconds after playback stops (a pause, the end of the queue). Paused meanwhile, everything works as
+ever (seeking, another track, the queue); playing again opens the output in a moment, and goes on from what's
+already decoded. `0` lets go at once. A negative number never does: once something has played the output stays
+open, and resuming is instant. See [Desktop](desktop.md#output-devices).
 
 ### pausedKeepAliveMinutes (Android)
 

@@ -30,11 +30,13 @@ impl DesktopAudio {
                 engine.pause_after_current(true);
             }
         }
+        self.nudge();
         Ok(self.state())
     }
 
     pub fn cancel_sleep_timer(&self) -> Value {
         Self::clear_sleep_timer(&mut self.inner.lock().unwrap());
+        self.nudge();
         self.state()
     }
 

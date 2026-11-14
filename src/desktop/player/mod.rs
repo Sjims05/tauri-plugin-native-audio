@@ -5,7 +5,7 @@
 
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Condvar, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -24,12 +24,19 @@ use crate::api::{RemoteCommand, RemotePlayback};
 const STATE_EVENT: &str = "native_audio_state";
 const PLAYBACK_EVENT: &str = "native_audio_playback_event";
 const TRACKED_LIST_EVENT: &str = "native_audio_tracked_list";
-/// While playing: how often the queue position and the progress checkpoint are saved ...
-const POSITION_SAVE_EVERY: Duration = Duration::from_secs(1);
+/// While playing: how often the queue position and the progress checkpoint are saved (and at once on a pause): as
+/// on Android. Every second was 7,200 files written an hour for a place that's only read at the next start ...
+const POSITION_SAVE_EVERY: Duration = Duration::from_secs(5);
 /// ... and item progress (trackProgress).
 const ITEM_PROGRESS_SAVE_EVERY: Duration = Duration::from_secs(15);
 /// How often the background loop looks for a chosen output device that was gone.
 const DEVICE_CHECK_EVERY: Duration = Duration::from_secs(2);
+/// How often the background loop goes round while something plays (or is about to, or a sleep timer runs) ...
+const TICK: Duration = Duration::from_millis(100);
+/// ... and while nothing does (a command wakes it at once: `nudge`).
+const IDLE_TICK: Duration = Duration::from_secs(1);
+/// releaseOutputAfterSeconds' default: the output device is let go of this long after playback stops.
+const RELEASE_OUTPUT_AFTER_SECS: f64 = 5.0;
 /// Seek step of the media panel's fast forward / rewind buttons (without a skip interval).
 const SEEK_STEP_SECS: f64 = 10.0;
 
@@ -97,6 +104,10 @@ struct Inner {
     previous_restarts_after: f64,
     /// Next on the last track (repeat off) goes to the first track, paused (otherwise nothing happens).
     next_at_end_first: bool,
+    /// How long after playback stops the output device is let go of (releaseOutputAfterSeconds); None: never.
+    release_output_after: Option<Duration>,
+    /// When a new engine was last opened for a lost output (not again right away: see check_device).
+    reopened_at: Option<Instant>,
     /// The volume changed and isn't saved yet (saved by the background loop, not on every step of
     /// a slider).
     volume_unsaved: bool,
@@ -118,6 +129,8 @@ pub struct DesktopAudio {
     inner: Arc<Mutex<Inner>>,
     queue: Arc<Mutex<Queue>>,
     persist: Arc<Mutex<Persist>>,
+    /// Wakes the background loop before its next round is due (`nudge`): true once asked.
+    wake: Arc<(Mutex<bool>, Condvar)>,
 }
 
 mod actions;
@@ -158,6 +171,8 @@ impl DesktopAudio {
                 track_progress: settings.track_progress.unwrap_or(false),
                 previous_restarts_after: settings.previous_restarts_after_seconds.unwrap_or(3.0),
                 next_at_end_first: settings.next_at_end.as_deref() == Some("first"),
+                release_output_after: release_after(settings.release_output_after_seconds),
+                reopened_at: None,
                 volume_unsaved: false,
                 saved_queue_revision: queue.revision(),
                 resumed: false,
@@ -167,18 +182,31 @@ impl DesktopAudio {
             })),
             queue: Arc::new(Mutex::new(queue)),
             persist: Arc::new(Mutex::new(persist)),
+            wake: Arc::new((Mutex::new(false), Condvar::new())),
         }
+    }
+
+    /// Something changed that the background loop looks after (what's saved, the state sent to the app, the output):
+    /// its next round comes now, not when it's due (a second apart while nothing plays).
+    pub(super) fn nudge(&self) {
+        let (asked, wake) = &*self.wake;
+        *asked.lock().unwrap_or_else(|poisoned| poisoned.into_inner()) = true;
+        wake.notify_one();
     }
 
     // ---- the engine
 
     /// The engine and the queue, opening the output device the first time.
     fn with_engine<T>(&self, f: impl FnOnce(&Engine, &mut Queue) -> T) -> Result<T> {
-        let mut inner = self.inner.lock().unwrap();
-        self.ensure_engine(&mut inner)?;
-        self.start_background(&mut inner)?;
-        let mut queue = self.queue.lock().unwrap();
-        Ok(f(inner.engine.as_ref().unwrap(), &mut queue))
+        let result = {
+            let mut inner = self.inner.lock().unwrap();
+            self.ensure_engine(&mut inner)?;
+            self.start_background(&mut inner)?;
+            let mut queue = self.queue.lock().unwrap();
+            f(inner.engine.as_ref().unwrap(), &mut queue)
+        };
+        self.nudge();
+        Ok(result)
     }
 
     fn ensure_engine(&self, inner: &mut Inner) -> Result<()> {
@@ -215,6 +243,7 @@ impl DesktopAudio {
             // Waits for the feeder thread, which only ever needs `queue`: not held here.
             drop(old);
         }
+        inner.reopened_at = Some(Instant::now());
         // Without a device, the next device check tries again.
         if let Err(e) = self.ensure_engine(inner) {
             eprintln!("native-audio: can't open the audio output: {e}");
@@ -348,6 +377,12 @@ impl VolumeCurve {
             Self::Cubic => volume * volume * volume,
         }
     }
+}
+
+/// releaseOutputAfterSeconds as saved (None: its default; negative: never let go of).
+fn release_after(seconds: Option<f64>) -> Option<Duration> {
+    let seconds = seconds.filter(|s| s.is_finite()).unwrap_or(RELEASE_OUTPUT_AFTER_SECS);
+    (seconds >= 0.0).then(|| Duration::from_secs_f64(seconds))
 }
 
 /// resumeLastQueue as "off", "paused" or "play".

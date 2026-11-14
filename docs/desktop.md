@@ -78,6 +78,10 @@ await setOutputDevice(null);          // follow the system default (the default)
 - **A chosen device:** `id`s are stable across runs. When the chosen device goes away (unplugged), playback moves to
   the default; when it's back, playback moves back.
 - **Device lost:** when the output stops working, the player reopens it and plays on from the same spot.
+- **Only open while something plays:** the output is opened at the first play, and let go of a few seconds after
+  playback stops (`releaseOutputAfterSeconds`, see [Options](options.md#releaseoutputafterseconds-desktop)), so a
+  paused player isn't an app that's playing to the system. A device that changed meanwhile (another default, another
+  format) is simply the one opened at the next play.
 - The choice is saved, so the next run plays on the same device. On Android, `getOutputDevices` returns an empty
   list and `setOutputDevice` does nothing: Android picks the output itself.
 
@@ -89,7 +93,7 @@ In the app's data folder (Tauri's `app_data_dir`), under `native-audio/`, as JSO
 | --- | --- |
 | `settings.json` | Volume, volume curve, output device, skip interval and the [options](options.md) |
 | `queue.json` | The last queue: items, play order, shuffle, repeat, `sourceId` |
-| `queue-position.json` | Where it was: track and position (saved about once a second while playing) |
+| `queue-position.json` | Where it was: track and position (saved every 5 seconds while playing, and on a pause) |
 | `playback-events.json` | The [playback log](syncing.md#playback-log) until the app picks it up (newest 500) |
 | `tracked-lists.json` | [Tracked lists](syncing.md#tracked-lists), their definitions and unacknowledged changes |
 | `item-progress.json` | [Listening progress](syncing.md#listening-progress) |

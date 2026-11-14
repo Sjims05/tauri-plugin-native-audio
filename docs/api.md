@@ -158,6 +158,7 @@ type NativeAudioOptions = {
   volumeCurve?: "linear" | "quadratic" | "cubic";         // default "quadratic"
   trackProgress?: boolean;                                // default false
   mediaControls?: boolean;                                // desktop, default true
+  releaseOutputAfterSeconds?: number;                     // desktop, default 5 (negative: never)
   pausedKeepAliveMinutes?: number;                        // Android, default 30
   keepAliveWhileCarConnected?: boolean;                   // Android with carSupport, default true
   keepQueueOnStop?: boolean;                              // Android, default true

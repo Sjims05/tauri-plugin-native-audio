@@ -355,3 +355,76 @@ fn controlling_another_device_the_media_keys_are_for_it() {
     assert_eq!(h.audio.state()["isPlaying"], true);
     assert_eq!(sent.lock().unwrap().len(), 3);
 }
+
+/// Whether the output is open (or not), once the output thread has done as told (a moment at most).
+fn output_is(h: &Harness, open: bool) -> bool {
+    let deadline = Instant::now() + Duration::from_secs(2);
+    loop {
+        let now = h.audio.inner.lock().unwrap().engine.as_ref().unwrap().output_open();
+        if now == open || Instant::now() >= deadline {
+            return now == open;
+        }
+        thread::sleep(Duration::from_millis(2));
+    }
+}
+
+#[test]
+fn the_output_is_open_only_while_something_plays() {
+    let mut h = Harness::new("output-open");
+    h.audio.set_release_output_after(0.0).unwrap();
+    let items = vec![h.track("a", 60_000, 1, 1), h.track("b", 20_000, 2, 2)];
+    h.audio.load(items, 0, 0.0, None).unwrap();
+    h.play_frames(CHUNK);
+    assert!(output_is(&h, false), "loaded, paused: nothing has played yet");
+
+    h.audio.play().unwrap();
+    assert!(output_is(&h, true), "playing");
+    assert_audio(&h.play_frames(10_000), &as_output(60_000, 1)[..10_000 * CHANNELS], "a from its start");
+
+    // Paused: let go of (at once here; by default a few seconds later), and playing goes on where it was.
+    h.audio.pause().unwrap();
+    h.play_frames(CHUNK);
+    assert!(output_is(&h, false), "paused: let go of");
+    h.audio.play().unwrap();
+    assert!(output_is(&h, true), "playing again");
+    assert_audio(&h.play_frames(2_000), &as_output(60_000, 1)[10_000 * CHANNELS..12_000 * CHANNELS], "a, on from where it paused");
+
+    // A seek while it's closed: what was buffered for the old place is dropped without an output to do it.
+    h.audio.pause().unwrap();
+    h.play_frames(CHUNK);
+    assert!(output_is(&h, false));
+    h.audio.seek_to(0.5).unwrap();
+    assert!(output_is(&h, false), "a seek while paused opens nothing");
+    h.audio.play().unwrap();
+    assert_audio(&h.play_frames(2_000), &as_output(60_000, 1)[24_000 * CHANNELS..26_000 * CHANNELS], "a from half a second in");
+
+    // The queue played to its end: let go of too (though nobody paused), and open again when it starts over.
+    h.play_frames(34_000 + 20_000 + 2 * CHUNK);
+    assert_eq!(h.audio.state()["status"], "ended");
+    assert!(output_is(&h, false), "ended: let go of");
+    h.audio.play().unwrap();
+    assert!(output_is(&h, true), "started over");
+    assert_audio(&h.play_frames(2_000), &as_output(60_000, 1)[..2_000 * CHANNELS], "a again");
+}
+
+#[test]
+fn the_output_can_be_kept_open() {
+    let dir;
+    {
+        let mut h = Harness::new("output-kept");
+        dir = h.dir.clone();
+        // Negative: never let go of, once something has played (resuming is instant; the app counts as playing).
+        h.audio.set_release_output_after(-1.0).unwrap();
+        let items = vec![h.track("a", 60_000, 1, 1)];
+        h.audio.load(items, 0, 0.0, None).unwrap();
+        h.audio.play().unwrap();
+        h.play_frames(5_000);
+        h.audio.pause().unwrap();
+        h.play_frames(2 * CHUNK);
+        assert!(output_is(&h, true), "paused: kept");
+        assert!(h.audio.set_release_output_after(f64::NAN).is_err());
+    }
+    // Saved, like the other options.
+    let h = Harness::open(dir);
+    assert_eq!(h.audio.inner.lock().unwrap().release_output_after, None);
+}

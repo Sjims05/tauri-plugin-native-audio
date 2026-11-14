@@ -199,7 +199,8 @@ pub fn set_skip_interval(audio: State<'_, DesktopAudio>, seconds: f64) -> Value 
 }
 
 /// Desktop uses repeatAddedTracks, trackProgress, mediaControls, volumeCurve, resumeLastQueue,
-/// previousRestartsAfterSeconds and nextAtEnd (saved, like on Android); the rest are Android's.
+/// previousRestartsAfterSeconds, nextAtEnd and releaseOutputAfterSeconds (saved, like on Android); the rest are
+/// Android's.
 /// Tauri passes each option as its own argument.
 #[allow(clippy::too_many_arguments)]
 #[tauri::command]
@@ -212,8 +213,12 @@ pub fn set_options(
     resume_last_queue: Option<Value>,
     previous_restarts_after_seconds: Option<f64>,
     next_at_end: Option<String>,
+    release_output_after_seconds: Option<f64>,
 ) -> Result<()> {
     audio.set_skip_rules(previous_restarts_after_seconds, next_at_end.as_deref())?;
+    if let Some(seconds) = release_output_after_seconds {
+        audio.set_release_output_after(seconds)?;
+    }
     if let Some(mode) = resume_last_queue {
         audio.set_resume_last_queue(mode)?;
     }

@@ -35,10 +35,33 @@ impl DesktopAudio {
 
     pub(super) fn background_loop(self) {
         let mut state = LoopState::default();
+        let mut ticked = Instant::now();
         loop {
-            thread::sleep(Duration::from_millis(100));
+            // A round every TICK while there's something to follow; else now and then, or when nudged (a command).
+            let wait = if self.busy() { TICK } else { IDLE_TICK };
+            {
+                let (asked, wake) = &*self.wake;
+                let mut asked = asked.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+                if !*asked {
+                    asked = wake.wait_timeout(asked, wait).unwrap_or_else(|poisoned| poisoned.into_inner()).0;
+                }
+                *asked = false;
+            }
+            // Never closer together than a TICK (a volume slider nudges many times a second, each a save).
+            let since = ticked.elapsed();
+            if since < TICK {
+                thread::sleep(TICK - since);
+            }
+            ticked = Instant::now();
             self.tick(&mut state);
         }
+    }
+
+    /// Whether the loop has something to follow closely: playback (the state, what's saved, the media controls), a
+    /// track being opened, a lost output, or a sleep timer (its fade).
+    fn busy(&self) -> bool {
+        let inner = self.inner.lock().unwrap();
+        inner.sleep.is_some() || inner.engine.as_ref().is_some_and(|engine| engine.wants_output() || engine.device_lost() || engine.status().loading)
     }
 
     /// One round of the background loop.
@@ -51,6 +74,7 @@ impl DesktopAudio {
             l.last_device_check = Instant::now();
         }
         self.check_device(poll);
+        self.check_output(&mut l.idle_since);
         self.check_sleep_timer();
         let state = self.state();
         self.sync_panel(&mut l.panel, &state);
@@ -184,18 +208,43 @@ impl DesktopAudio {
         }
     }
 
+    /// The output stream is open while something plays, and let go of a while after it stops
+    /// (releaseOutputAfterSeconds; see engine.rs): `idle_since` is when it last stopped being wanted.
+    pub(super) fn check_output(&self, idle_since: &mut Option<Instant>) {
+        let inner = self.inner.lock().unwrap();
+        let Some(engine) = inner.engine.as_ref() else {
+            *idle_since = None;
+            return;
+        };
+        if engine.wants_output() {
+            *idle_since = None;
+            // Play opens it itself; here for what plays without it (a queue that had ended going on).
+            if !engine.output_open() {
+                engine.open_output();
+            }
+        } else {
+            let since = *idle_since.get_or_insert_with(Instant::now);
+            if engine.output_open() && inner.release_output_after.is_some_and(|after| since.elapsed() >= after) {
+                engine.release_output();
+            }
+        }
+    }
+
     /// Reopens the output when the stream stopped working (device gone, the system default changed:
     /// reported right away), and with `poll`, when a chosen device that was gone is back.
     pub(super) fn check_device(&self, poll: bool) {
-        let (chosen, lost, missing) = {
+        let (chosen, lost, missing, lately) = {
             let inner = self.inner.lock().unwrap();
+            let lately = inner.reopened_at.is_some_and(|at| at.elapsed() < Duration::from_secs(1));
             match inner.engine.as_ref() {
-                Some(engine) => (inner.device.clone(), engine.device_lost(), inner.device.is_some() && engine.device_id != inner.device),
+                Some(engine) => (inner.device.clone(), engine.device_lost(), inner.device.is_some() && engine.device_id != inner.device, lately),
                 // The last try found no device at all.
-                None => (inner.device.clone(), false, inner.resume.is_some()),
+                None => (inner.device.clone(), false, inner.resume.is_some(), lately),
             }
         };
-        let mut reopen = lost;
+        // Lost again right after a new one was opened (a stream that can't be opened at all): with the next poll, not
+        // a new engine every round.
+        let mut reopen = lost && (!lately || poll);
         if !reopen && missing && poll {
             // Asking the system about devices can take a moment: not while holding the lock.
             let (devices, _) = engine::output_devices();
@@ -220,6 +269,8 @@ pub(super) struct LoopState {
     last_device_check: Instant,
     panel: PanelSync,
     tracking: Tracking,
+    /// When the output last stopped being wanted (see check_output).
+    pub(super) idle_since: Option<Instant>,
 }
 
 impl Default for LoopState {
@@ -230,6 +281,7 @@ impl Default for LoopState {
             last_device_check: Instant::now(),
             panel: PanelSync::default(),
             tracking: Tracking::default(),
+            idle_since: None,
         }
     }
 }

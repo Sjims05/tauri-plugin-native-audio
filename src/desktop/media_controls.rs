@@ -88,11 +88,19 @@ fn run(config: PanelConfig, updates: Receiver<Update>, on_event: impl Fn(MediaCo
     let mut reported_error = false;
     let mut enabled = true;
     loop {
-        // Without a window yet (Windows), check again now and then.
-        let update = match updates.recv_timeout(Duration::from_millis(500)) {
-            Ok(update) => Some(update),
-            Err(mpsc::RecvTimeoutError::Timeout) => None,
-            Err(mpsc::RecvTimeoutError::Disconnected) => return,
+        // Something to show and no window to attach to yet (Windows): check again now and then. Otherwise there's
+        // nothing to do until the player says something (not twice a second for as long as the app runs).
+        let update = if enabled && controls.is_none() && track.is_some() {
+            match updates.recv_timeout(Duration::from_millis(500)) {
+                Ok(update) => Some(update),
+                Err(mpsc::RecvTimeoutError::Timeout) => None,
+                Err(mpsc::RecvTimeoutError::Disconnected) => return,
+            }
+        } else {
+            match updates.recv() {
+                Ok(update) => Some(update),
+                Err(_) => return,
+            }
         };
         let mut track_changed = false;
         match update {

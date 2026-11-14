@@ -1,15 +1,20 @@
 //! Gapless playback on desktop.
 //!
-//! One output stream (cpal) runs for the whole session. A feeder thread decodes the tracks in play
-//! order into a ring buffer, opening the next track (asked from the queue, see NextTrack) while the
-//! current one is still playing, so the next track's first sample follows the previous track's last
-//! one with nothing in between.
-//! Pausing outputs silence instead of stopping the stream, so resuming has no startup delay either.
+//! A feeder thread decodes the tracks in play order into a ring buffer, opening the next track (asked
+//! from the queue, see NextTrack) while the current one is still playing, so the next track's first
+//! sample follows the previous track's last one with nothing in between. One output stream (cpal)
+//! plays the buffer for as long as something plays.
+//! Pausing outputs silence, so resuming has no startup delay. The stream itself is only open while
+//! it's wanted (open_output / release_output: the player lets go of it a few seconds after playback
+//! stops, and opens it again on play): an open stream, even a silent one, is an app that's playing to
+//! the system (its mixer, a headset that would go to sleep, the computer's own sleep), and wakes a
+//! thread a hundred times a second. Closed, the buffer keeps what was decoded, so playing goes on at
+//! once.
 
 use std::collections::VecDeque;
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, MutexGuard, TryLockError};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -55,7 +60,18 @@ enum Command {
     /// `id`: confirmed in Shared::done once the track is open (or nothing could be played).
     Start { track: Track, position: f64, id: u64 },
     Stop { id: u64 },
+    /// Playing again: the buffer drains from now on (the feeder waits for a command while nothing plays).
+    Wake,
     Shutdown,
+}
+
+/// For the output thread, which owns the stream.
+enum Output {
+    /// Open the stream (when it isn't): something plays.
+    Open,
+    /// Let go of it: nothing plays.
+    Close,
+    Quit,
 }
 
 /// A track start in the output stream: from output frame `start_frame` on, `track` plays,
@@ -99,6 +115,8 @@ struct Shared {
     pause_at_frame: AtomicU64,
     /// ... and it did.
     paused_after_current: AtomicBool,
+    /// The output stream is open (see open_output).
+    output_open: AtomicBool,
 }
 
 pub struct Engine {
@@ -110,15 +128,21 @@ pub struct Engine {
     pub device_id: Option<String>,
     output_thread: Option<thread::JoinHandle<()>>,
     feeder_thread: Option<thread::JoinHandle<()>>,
-    stop_output: Sender<()>,
+    output: Sender<Output>,
     /// Tests: the output, pulled by hand instead of by an audio device.
     #[cfg(test)]
     manual: Option<Arc<Mutex<Renderer>>>,
 }
 
+/// The renderer, also after a panic while it was held (it has no state a panic could leave half-done).
+fn locked(renderer: &Mutex<Renderer>) -> MutexGuard<'_, Renderer> {
+    renderer.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
+}
+
 impl Engine {
-    /// Opens the output device with id `device` (from output_devices), or follows the system default
-    /// when None or not there. `next_track` tells what follows each track.
+    /// For the output device with id `device` (from output_devices), or the system default when None or
+    /// not there: its rate and channels are read now, its stream opens when something plays
+    /// (open_output). `next_track` tells what follows each track.
     pub fn new(next_track: NextTrack, device: Option<&str>) -> Result<Self, String> {
         let shared = new_shared();
 
@@ -127,26 +151,17 @@ impl Engine {
         // and one made on the caller's thread (the app's main thread, for a command) may have to be called back on
         // that thread, which is waiting here for the output to be ready: the app would hang.
         let wanted = device.map(str::to_string);
-        let (stop_output, stop_rx) = mpsc::channel::<()>();
+        let (output, output_rx) = mpsc::channel::<Output>();
         let (ready_tx, ready_rx) = mpsc::channel::<Result<Opened, String>>();
         let output_shared = shared.clone();
         let output_thread = thread::Builder::new()
             .name("native-audio-output".into())
-            .spawn(move || match open_output(wanted.as_deref(), output_shared) {
-                Ok((stream, opened)) => {
-                    let _ = ready_tx.send(Ok(opened));
-                    let _ = stop_rx.recv();
-                    drop(stream);
-                }
-                Err(e) => {
-                    let _ = ready_tx.send(Err(e));
-                }
-            })
+            .spawn(move || run_output(wanted.as_deref(), output_shared, ready_tx, output_rx))
             .map_err(|e| e.to_string())?;
-        let Opened { device_id, sample_rate, channels, producer } =
+        let Opened { device_id, sample_rate, channels, producer, renderer } =
             ready_rx.recv().map_err(|_| "audio output thread stopped".to_string())??;
 
-        let (commands, feeder_thread) = start_feeder(producer, shared.clone(), sample_rate, channels, next_track)?;
+        let (commands, feeder_thread) = start_feeder(producer, renderer, shared.clone(), sample_rate, channels, next_track)?;
 
         Ok(Self {
             shared,
@@ -156,7 +171,7 @@ impl Engine {
             device_id,
             output_thread: Some(output_thread),
             feeder_thread: Some(feeder_thread),
-            stop_output,
+            output,
             #[cfg(test)]
             manual: None,
         })
@@ -169,17 +184,19 @@ impl Engine {
         let capacity = (sample_rate as f32 * BUFFER_SECONDS) as usize * channels;
         let (producer, consumer) = RingBuffer::<f32>::new(capacity);
         let renderer = Arc::new(Mutex::new(Renderer::new(consumer, shared.clone(), channels)));
-        // Seeks and skips wait for the output to drop what's buffered: answer that like an output would.
-        let (stop_output, stop_rx) = mpsc::channel::<()>();
-        let flusher = renderer.clone();
-        let output_thread = thread::spawn(move || loop {
-            flusher.lock().unwrap().drop_flushed();
-            match stop_rx.recv_timeout(Duration::from_millis(1)) {
-                Err(RecvTimeoutError::Timeout) => {}
-                _ => return,
+        // No stream to open: only whether one would be.
+        let (output, output_rx) = mpsc::channel::<Output>();
+        let output_shared = shared.clone();
+        let output_thread = thread::spawn(move || {
+            for command in output_rx {
+                match command {
+                    Output::Open => output_shared.output_open.store(true, Ordering::SeqCst),
+                    Output::Close => output_shared.output_open.store(false, Ordering::SeqCst),
+                    Output::Quit => return,
+                }
             }
         });
-        let (commands, feeder_thread) = start_feeder(producer, shared.clone(), sample_rate, channels, next_track)?;
+        let (commands, feeder_thread) = start_feeder(producer, renderer.clone(), shared.clone(), sample_rate, channels, next_track)?;
         Ok(Self {
             shared,
             commands,
@@ -188,7 +205,7 @@ impl Engine {
             device_id: None,
             output_thread: Some(output_thread),
             feeder_thread: Some(feeder_thread),
-            stop_output,
+            output,
             manual: Some(renderer),
         })
     }
@@ -201,7 +218,7 @@ impl Engine {
         let deadline = Instant::now() + Duration::from_secs(5);
         loop {
             let ready = {
-                let renderer = renderer.lock().unwrap();
+                let renderer = locked(renderer);
                 renderer.consumer.slots() >= frames * self.channels
                     || self.shared.end_prepared.load(Ordering::SeqCst)
                     || !self.shared.playing.load(Ordering::SeqCst)
@@ -212,7 +229,7 @@ impl Engine {
             thread::sleep(Duration::from_millis(1));
         }
         let mut out = vec![0.0f32; frames * self.channels];
-        renderer.lock().unwrap().render(&mut out);
+        locked(renderer).render(&mut out);
         out
     }
 
@@ -221,6 +238,34 @@ impl Engine {
     pub fn start(&self, track: Track, position: f64) {
         let id = self.shared.requested.fetch_add(1, Ordering::SeqCst) + 1;
         let _ = self.commands.send(Command::Start { track, position, id });
+        // Playing (another track picked while one plays, or after the queue had ended): heard at once.
+        if self.shared.playing.load(Ordering::SeqCst) {
+            self.open_output();
+        }
+    }
+
+    /// Opens the output stream, if it isn't open: something plays. Asked of the output thread, which
+    /// does it in a moment (the buffer holds what's decoded meanwhile). If it can't be opened (the
+    /// device is gone, or has another format by now), `device_lost` says so: open a new Engine.
+    pub fn open_output(&self) {
+        let _ = self.output.send(Output::Open);
+    }
+
+    /// Lets go of the output stream: nothing plays (see the top of this file). What's decoded stays
+    /// buffered; a seek or another track meanwhile works as ever.
+    pub fn release_output(&self) {
+        let _ = self.output.send(Output::Close);
+    }
+
+    pub fn output_open(&self) -> bool {
+        self.shared.output_open.load(Ordering::SeqCst)
+    }
+
+    /// Whether the output is wanted now: playing, and not at the end of everything.
+    pub fn wants_output(&self) -> bool {
+        let shared = &self.shared;
+        let ended = shared.ended.load(Ordering::SeqCst) && shared.frames_played.load(Ordering::SeqCst) >= shared.end_frame.load(Ordering::SeqCst);
+        shared.playing.load(Ordering::SeqCst) && !ended
     }
 
     /// Drops everything: nothing loaded.
@@ -277,6 +322,9 @@ impl Engine {
 
     pub fn play(&self) {
         self.shared.playing.store(true, Ordering::SeqCst);
+        self.open_output();
+        // The feeder waits while nothing plays: the buffer drains again.
+        let _ = self.commands.send(Command::Wake);
     }
 
     pub fn pause(&self) {
@@ -360,34 +408,99 @@ pub fn default_output_device() -> Option<OutputDevice> {
     Some(OutputDevice { id: device.id().ok()?.to_string(), name: device.to_string() })
 }
 
-/// What the output thread opened: the device (its id, or None for the system default), its own rate and channels
-/// (tracks are converted to them), and the buffer's end that the feeder fills.
+/// What the output thread found: the device (its id, or None for the system default), its own rate and channels
+/// (tracks are converted to them), the buffer's end that the feeder fills, and what plays the other end.
 struct Opened {
     device_id: Option<String>,
     sample_rate: u32,
     channels: usize,
     producer: Producer<f32>,
+    renderer: Arc<Mutex<Renderer>>,
 }
 
-/// On the output thread: finds the device (`wanted`, else the system default) and starts playing its stream.
-fn open_output(wanted: Option<&str>, shared: Arc<Shared>) -> Result<(cpal::Stream, Opened), String> {
-    let host = cpal::default_host();
-    let chosen = wanted.and_then(|id| find_device(&host, id).map(|d| (id.to_string(), d)));
-    let (device_id, device) = match chosen {
-        Some((id, device)) => (Some(id), device),
+/// The output thread: finds the device and says what it found (`ready`), then opens and closes its stream as told.
+fn run_output(wanted: Option<&str>, shared: Arc<Shared>, ready: Sender<Result<Opened, String>>, commands: Receiver<Output>) {
+    let found = (|| {
+        let host = cpal::default_host();
+        let (device_id, device) = pick_device(&host, wanted)?;
+        let supported = device.default_output_config().map_err(|e| e.to_string())?;
+        let sample_rate = supported.sample_rate();
+        let channels = supported.channels() as usize;
+        let capacity = (sample_rate as f32 * BUFFER_SECONDS) as usize * channels;
+        let (producer, consumer) = RingBuffer::<f32>::new(capacity);
+        let renderer = Arc::new(Mutex::new(Renderer::new(consumer, shared.clone(), channels)));
+        Ok::<_, String>((device_id, sample_rate, channels, producer, renderer))
+    })();
+    let (device_id, sample_rate, channels, renderer) = match found {
+        Ok((device_id, sample_rate, channels, producer, renderer)) => {
+            let opened = Opened { device_id: device_id.clone(), sample_rate, channels, producer, renderer: renderer.clone() };
+            if ready.send(Ok(opened)).is_err() {
+                return;
+            }
+            (device_id, sample_rate, channels, renderer)
+        }
+        Err(e) => {
+            let _ = ready.send(Err(e));
+            return;
+        }
+    };
+    let mut stream: Option<cpal::Stream> = None;
+    for command in commands {
+        match command {
+            Output::Open if stream.is_none() => match open_stream(wanted, &device_id, sample_rate, channels, renderer.clone(), shared.clone()) {
+                Ok(opened) => {
+                    stream = Some(opened);
+                    shared.output_open.store(true, Ordering::SeqCst);
+                }
+                // The device went, or isn't what it was: a new Engine finds what's there now.
+                Err(e) => {
+                    eprintln!("native-audio output: can't open: {e}");
+                    shared.device_lost.store(true, Ordering::SeqCst);
+                }
+            },
+            Output::Open => {}
+            Output::Close => {
+                stream = None;
+                shared.output_open.store(false, Ordering::SeqCst);
+            }
+            Output::Quit => break,
+        }
+    }
+}
+
+/// The device to play on: `wanted` (its id), else the system default, with its id (None: the default).
+fn pick_device(host: &cpal::Host, wanted: Option<&str>) -> Result<(Option<String>, cpal::Device), String> {
+    match wanted.and_then(|id| find_device(host, id).map(|d| (id.to_string(), d))) {
+        Some((id, device)) => Ok((Some(id), device)),
         // The system default itself (on Windows its virtual endpoint), not the device that's
         // the default right now: so per-app routing (Windows settings, SteelSeries Sonar, ...)
         // applies, and a change of default is reported (device_lost) to reopen on the new one.
-        None => (None, host.default_output_device().ok_or("no audio output device")?),
-    };
+        None => Ok((None, host.default_output_device().ok_or("no audio output device")?)),
+    }
+}
+
+/// On the output thread: opens the device's stream and starts it. The device as the engine found it (`device_id`),
+/// with the rate and channels the buffer's audio was converted to; anything else by now is an error.
+fn open_stream(
+    wanted: Option<&str>,
+    device_id: &Option<String>,
+    sample_rate: u32,
+    channels: usize,
+    renderer: Arc<Mutex<Renderer>>,
+    shared: Arc<Shared>,
+) -> Result<cpal::Stream, String> {
+    let host = cpal::default_host();
+    let (id, device) = pick_device(&host, wanted)?;
+    if &id != device_id {
+        return Err("the chosen output device isn't there".into());
+    }
     let supported = device.default_output_config().map_err(|e| e.to_string())?;
-    let sample_rate = supported.sample_rate();
-    let channels = supported.channels() as usize;
-    let capacity = (sample_rate as f32 * BUFFER_SECONDS) as usize * channels;
-    let (producer, consumer) = RingBuffer::<f32>::new(capacity);
-    let stream = build_stream(&device, supported, consumer, shared)?;
+    if supported.sample_rate() != sample_rate || supported.channels() as usize != channels {
+        return Err("the output device's format changed".into());
+    }
+    let stream = build_stream(&device, supported, renderer, shared)?;
     stream.play().map_err(|e| e.to_string())?;
-    Ok((stream, Opened { device_id, sample_rate, channels, producer }))
+    Ok(stream)
 }
 
 fn find_device(host: &cpal::Host, id: &str) -> Option<cpal::Device> {
@@ -413,13 +526,14 @@ fn new_shared() -> Arc<Shared> {
         pause_after_current: AtomicBool::new(false),
         pause_at_frame: AtomicU64::new(u64::MAX),
         paused_after_current: AtomicBool::new(false),
+        output_open: AtomicBool::new(false),
     })
 }
 
 impl Drop for Engine {
     fn drop(&mut self) {
         let _ = self.commands.send(Command::Shutdown);
-        let _ = self.stop_output.send(());
+        let _ = self.output.send(Output::Quit);
         if let Some(t) = self.feeder_thread.take() {
             let _ = t.join();
         }
@@ -432,16 +546,16 @@ impl Drop for Engine {
 fn build_stream(
     device: &cpal::Device,
     supported: cpal::SupportedStreamConfig,
-    consumer: Consumer<f32>,
+    renderer: Arc<Mutex<Renderer>>,
     shared: Arc<Shared>,
 ) -> Result<cpal::Stream, String> {
     let format = supported.sample_format();
     let config: cpal::StreamConfig = supported.into();
     match format {
-        cpal::SampleFormat::F32 => output_stream::<f32>(device, &config, consumer, shared),
-        cpal::SampleFormat::I16 => output_stream::<i16>(device, &config, consumer, shared),
-        cpal::SampleFormat::U16 => output_stream::<u16>(device, &config, consumer, shared),
-        cpal::SampleFormat::I32 => output_stream::<i32>(device, &config, consumer, shared),
+        cpal::SampleFormat::F32 => output_stream::<f32>(device, &config, renderer, shared),
+        cpal::SampleFormat::I16 => output_stream::<i16>(device, &config, renderer, shared),
+        cpal::SampleFormat::U16 => output_stream::<u16>(device, &config, renderer, shared),
+        cpal::SampleFormat::I32 => output_stream::<i32>(device, &config, renderer, shared),
         other => Err(format!("unsupported output sample format {other:?}")),
     }
 }
@@ -449,15 +563,15 @@ fn build_stream(
 fn output_stream<T: SizedSample + FromSample<f32> + Send + 'static>(
     device: &cpal::Device,
     config: &cpal::StreamConfig,
-    consumer: Consumer<f32>,
+    renderer: Arc<Mutex<Renderer>>,
     shared: Arc<Shared>,
 ) -> Result<cpal::Stream, String> {
-    let error_shared = shared.clone();
-    let mut renderer = Renderer::new(consumer, shared, config.channels as usize);
+    let error_shared = shared;
     device
         .build_output_stream(
             *config,
-            move |data: &mut [T], _| renderer.render(data),
+            // Only the feeder ever takes the renderer besides (to drop the buffer on a seek: a moment).
+            move |data: &mut [T], _| locked(&renderer).render(data),
             move |e: cpal::Error| match e.kind() {
                 // A glitch, or the system moved the stream itself: it keeps playing.
                 cpal::ErrorKind::Xrun | cpal::ErrorKind::DeviceChanged => {}
@@ -541,6 +655,7 @@ impl Renderer {
 
 fn start_feeder(
     producer: Producer<f32>,
+    renderer: Arc<Mutex<Renderer>>,
     shared: Arc<Shared>,
     sample_rate: u32,
     channels: usize,
@@ -549,7 +664,7 @@ fn start_feeder(
     let (commands, command_rx) = mpsc::channel();
     let feeder = thread::Builder::new()
         .name("native-audio-feeder".into())
-        .spawn(move || Feeder::new(producer, shared, sample_rate, channels, next_track).run(command_rx))
+        .spawn(move || Feeder::new(producer, renderer, shared, sample_rate, channels, next_track).run(command_rx))
         .map_err(|e| e.to_string())?;
     Ok((commands, feeder))
 }
@@ -557,6 +672,8 @@ fn start_feeder(
 /// Moves the pipeline's output into the ring buffer.
 struct Feeder {
     producer: Producer<f32>,
+    /// What plays the buffer's other end: for dropping what's buffered (reset).
+    renderer: Arc<Mutex<Renderer>>,
     shared: Arc<Shared>,
     sample_rate: u32,
     channels: usize,
@@ -574,9 +691,10 @@ struct Feeder {
 }
 
 impl Feeder {
-    fn new(producer: Producer<f32>, shared: Arc<Shared>, sample_rate: u32, channels: usize, next_track: NextTrack) -> Self {
+    fn new(producer: Producer<f32>, renderer: Arc<Mutex<Renderer>>, shared: Arc<Shared>, sample_rate: u32, channels: usize, next_track: NextTrack) -> Self {
         Self {
             producer,
+            renderer,
             shared,
             sample_rate,
             channels,
@@ -594,21 +712,21 @@ impl Feeder {
         // A command that came while waiting for room in the buffer: handled first.
         let mut waiting: Option<Command> = None;
         loop {
-            // Idle (nothing to decode): wait for a command. Busy: just check for one.
+            // Idle (nothing to decode): wait for a command, however long. Busy: just check for one.
             let idle = self.pipeline.is_none() && self.pending.is_empty() && !self.draining_end;
             let command = if let Some(command) = waiting.take() {
                 Some(command)
             } else if idle {
-                match commands.recv_timeout(Duration::from_millis(200)) {
+                match commands.recv() {
                     Ok(c) => Some(c),
-                    Err(RecvTimeoutError::Timeout) => None,
-                    Err(RecvTimeoutError::Disconnected) => return,
+                    Err(_) => return,
                 }
             } else {
                 commands.try_recv().ok()
             };
             match command {
                 Some(Command::Shutdown) => return,
+                Some(Command::Wake) => {}
                 Some(Command::Start { track, position, id }) => {
                     self.reset();
                     self.starting = Some(id);
@@ -632,11 +750,20 @@ impl Feeder {
             }
             // Nothing written (the buffer is full: it holds BUFFER_SECONDS): wait a while for room, or for a command (a
             // skip or a seek goes on at once). Not every 5 ms: that woke this thread 200 times a second while playing.
+            // Nothing playing, there'll be no room until something does (play() wakes this): wait for a command, not
+            // 25 times a second for as long as the app is open.
             if !self.fill() {
-                match commands.recv_timeout(FULL_WAIT) {
-                    Ok(command) => waiting = Some(command),
-                    Err(RecvTimeoutError::Timeout) => {}
-                    Err(RecvTimeoutError::Disconnected) => return,
+                if self.shared.playing.load(Ordering::SeqCst) {
+                    match commands.recv_timeout(FULL_WAIT) {
+                        Ok(command) => waiting = Some(command),
+                        Err(RecvTimeoutError::Timeout) => {}
+                        Err(RecvTimeoutError::Disconnected) => return,
+                    }
+                } else {
+                    match commands.recv() {
+                        Ok(command) => waiting = Some(command),
+                        Err(_) => return,
+                    }
                 }
             }
         }
@@ -645,10 +772,16 @@ impl Feeder {
     /// Drops everything prepared and queued for output.
     fn reset(&mut self) {
         let flush = self.shared.flush_gen.fetch_add(1, Ordering::SeqCst) + 1;
-        // Wait (briefly) until the output has dropped the old audio, so the frame clocks line up.
+        // The old audio is dropped, so the frame clocks line up: from here, between two of the output's buffers (it
+        // would do it at its next one, but with the stream closed there is none), or by the output if it gets there
+        // first.
         let deadline = Instant::now() + Duration::from_millis(500);
         while self.shared.flush_ack.load(Ordering::SeqCst) != flush && Instant::now() < deadline {
-            thread::sleep(Duration::from_millis(1));
+            match self.renderer.try_lock() {
+                Ok(mut renderer) => renderer.drop_flushed(),
+                Err(TryLockError::Poisoned(poisoned)) => poisoned.into_inner().drop_flushed(),
+                Err(TryLockError::WouldBlock) => thread::sleep(Duration::from_millis(1)),
+            }
         }
         self.pending.clear();
         self.frames_written = self.shared.frames_played.load(Ordering::SeqCst);
