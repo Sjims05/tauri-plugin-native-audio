@@ -154,6 +154,25 @@ fn skipping_is_logged_as_a_skip() {
 }
 
 #[test]
+fn time_listened_leaves_out_seeks() {
+    let mut h = Harness::new("listened");
+    let item = h.track("long", 10 * RATE as usize, 5, 1);
+    h.audio.load(vec![item], 0, 0.0, None).unwrap();
+    h.audio.play().unwrap();
+    h.play_frames(CHUNK);
+    std::thread::sleep(std::time::Duration::from_millis(300));
+    h.play_frames(CHUNK);
+    // To near the end, then played out: at the end, but only a moment of it heard.
+    h.audio.seek_to(9.9).unwrap();
+    h.play_frames(RATE as usize / 5 + 2 * CHUNK);
+    let events = h.audio.playback_events();
+    let complete = events["events"].as_array().unwrap().iter().find(|e| e["type"] == "complete").expect("complete").clone();
+    assert!(complete["positionMs"].as_i64().unwrap() >= 9_900, "{complete}");
+    let listened = complete["listenedMs"].as_i64().unwrap();
+    assert!((250..3_000).contains(&listened), "listened {listened} ms");
+}
+
+#[test]
 fn repeat_one_loops_gaplessly() {
     let mut h = Harness::new("repeat-one");
     let item = h.track("loop", 6_000, 4, 1);

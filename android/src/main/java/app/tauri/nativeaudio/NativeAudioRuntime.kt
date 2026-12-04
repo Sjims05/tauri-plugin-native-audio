@@ -11,6 +11,7 @@ import android.os.Build
 import android.os.Handler
 import android.os.Looper
 import android.os.PowerManager
+import android.os.SystemClock
 import android.util.Log
 import androidx.media3.common.AudioAttributes
 import androidx.media3.common.C
@@ -121,6 +122,11 @@ object NativeAudioRuntime {
     private var pendingResumption: QueueSnapshotStore.Snapshot? = null
     // Whether the current track's `start` playback event was logged (it's logged once it plays).
     private var currentStartLogged = false
+    // The current track's time actually played (ms, by the clock: seeking adds none), and since when it's been
+    // playing (elapsedRealtime) at what speed. Sent with its complete or skip event as listenedMs.
+    private var listenedMs = 0L
+    private var listeningSince: Long? = null
+    private var listeningSpeed = 1f
     // The playable folder (playlist, album) the queue was started from, for "folder" tracked lists.
     private var queueSourceId: String? = null
     // Set by the library callback when Android Auto starts a folder; applied when the queue is set.
@@ -178,7 +184,7 @@ object NativeAudioRuntime {
                     appContext?.let { persistProgressCheckpointLocked(it, snapshotLocked(), force = true) }
                     // The last track of the queue played to the end.
                     player?.let {
-                        logPlaybackEventLocked("complete", it.currentMediaItem, it.duration)
+                        logPlaybackEventLocked("complete", it.currentMediaItem, it.duration, takeListenedLocked())
                         countPlayLocked(it.currentMediaItem, it.duration, completed = true)
                         recordItemProgressLocked(it.currentMediaItem, it.duration, it.duration, completed = true, notify = true)
                     }
@@ -195,8 +201,10 @@ object NativeAudioRuntime {
             if (isPlaying) appContext?.let { startService(it) }
             synchronized(lock) {
                 if (isPlaying) {
+                    startListeningLocked()
                     logStartIfNeededLocked()
                 } else {
+                    stopListeningLocked()
                     saveQueuePositionLocked(force = true)
                     player?.let {
                         rememberDurationLocked(it)
@@ -1488,18 +1496,42 @@ object NativeAudioRuntime {
 
         val oldId = oldPosition.mediaItem?.mediaId?.toLongOrNull()
         val oldDurationMs = if (oldId != null && oldId == knownDurationItemId) knownDurationMs else 0L
+        val listened = takeListenedLocked()
         if (reason == Player.DISCONTINUITY_REASON_AUTO_TRANSITION) {
-            logPlaybackEventLocked("complete", oldPosition.mediaItem, oldPosition.positionMs)
+            logPlaybackEventLocked("complete", oldPosition.mediaItem, oldPosition.positionMs, listened)
             countPlayLocked(oldPosition.mediaItem, oldPosition.positionMs, completed = true)
             recordItemProgressLocked(oldPosition.mediaItem, oldPosition.positionMs, oldDurationMs, completed = true, notify = true)
         } else if (currentStartLogged) {
             recordItemProgressLocked(oldPosition.mediaItem, oldPosition.positionMs, oldDurationMs, completed = false, notify = true)
-            logPlaybackEventLocked("skip", oldPosition.mediaItem, oldPosition.positionMs)
+            logPlaybackEventLocked("skip", oldPosition.mediaItem, oldPosition.positionMs, listened)
         }
         // A new track (or the same one again, with repeat one): its start is logged once it plays.
         currentStartLogged = false
         countedLists.clear()
-        if (player?.isPlaying == true) logStartIfNeededLocked()
+        if (player?.isPlaying == true) {
+            startListeningLocked()
+            logStartIfNeededLocked()
+        }
+    }
+
+    /** The current track is playing from now (its time played counted from here). */
+    private fun startListeningLocked() {
+        if (listeningSince != null) return
+        listeningSince = SystemClock.elapsedRealtime()
+        listeningSpeed = player?.playbackParameters?.speed ?: 1f
+    }
+
+    /** It stopped playing: the time since it started is added to its time played. */
+    private fun stopListeningLocked() {
+        val since = listeningSince ?: return
+        listenedMs += ((SystemClock.elapsedRealtime() - since) * listeningSpeed).toLong()
+        listeningSince = null
+    }
+
+    /** The track was left: its time played (and the next one's starts at none). */
+    private fun takeListenedLocked(): Long {
+        stopListeningLocked()
+        return listenedMs.also { listenedMs = 0L }
     }
 
     /**
@@ -1588,10 +1620,10 @@ object NativeAudioRuntime {
         return result
     }
 
-    private fun logPlaybackEventLocked(type: String, item: MediaItem?, positionMs: Long) {
+    private fun logPlaybackEventLocked(type: String, item: MediaItem?, positionMs: Long, listenedMs: Long? = null) {
         val context = appContext ?: return
         val itemId = item?.mediaId?.toLongOrNull() ?: return
-        val event = PlaybackEvents.record(context, type, itemId, positionMs.coerceAtLeast(0L))
+        val event = PlaybackEvents.record(context, type, itemId, positionMs.coerceAtLeast(0L), listenedMs)
         NativeAudioPlugin.emitPlaybackEventToActive(event)
         QueueProviders.playbackEvent(context, event)
     }

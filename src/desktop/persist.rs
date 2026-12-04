@@ -235,8 +235,12 @@ impl Persist {
     // ---- playback events
 
     /// Logs a playback event; returns it, to send to the app.
-    pub fn record_event(&mut self, kind: &str, item_id: i64, position_ms: i64) -> Value {
-        let event = json!({ "id": new_id(), "type": kind, "itemId": item_id, "positionMs": position_ms.max(0), "atMs": now_ms() });
+    /// `listened_ms`: for `complete` and `skip`, how long the track actually played (seeks add nothing).
+    pub fn record_event(&mut self, kind: &str, item_id: i64, position_ms: i64, listened_ms: Option<i64>) -> Value {
+        let mut event = json!({ "id": new_id(), "type": kind, "itemId": item_id, "positionMs": position_ms.max(0), "atMs": now_ms() });
+        if let Some(listened) = listened_ms {
+            event["listenedMs"] = json!(listened.max(0));
+        }
         self.events.push(event.clone());
         if self.events.len() > MAX_PLAYBACK_EVENTS {
             let extra = self.events.len() - MAX_PLAYBACK_EVENTS;
@@ -493,7 +497,7 @@ mod tests {
             assert!(p.record_list("recent", json!(7)).is_some());
             assert!(p.record_list("recent", json!(7)).is_some()); // newer time: a change
             p.record_progress(7, 30_000, 60_000, false);
-            p.record_event("start", 7, 0);
+            p.record_event("start", 7, 0, None);
             p.save_queue(Some(&SavedQueue {
                 items: vec![SavedItem { item: Item { src: "a.mp3".into(), id: Some(7), title: None, artist: None, artwork_url: None }, added: true }],
                 order: vec![0],
@@ -520,7 +524,7 @@ mod tests {
     #[test]
     fn acknowledged_events_and_changes_are_gone() {
         let mut p = Persist::open(None);
-        let event = p.record_event("complete", 1, 1000);
+        let event = p.record_event("complete", 1, 1000, Some(900));
         p.set_list_configs(vec![ListConfig { id: "l".into(), track: "folder".into(), limit: 5, count_after_seconds: 0.0 }]).unwrap();
         let change = p.record_list("l", json!("pl-1")).unwrap();
         p.acknowledge_events(&[event["id"].as_str().unwrap().to_string()]);

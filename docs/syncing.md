@@ -113,14 +113,16 @@ A lower-level log of what played, for things tracked lists don't cover: play cou
 import { onPlaybackEvent } from "tauri-plugin-native-audio-api";
 
 await onPlaybackEvent(async (event) => {
-  // { id, type: "start" | "complete" | "skip", itemId, positionMs, atMs }
-  if (event.type === "complete") await db.addPlayCount(event.itemId, event.id);
+  // { id, type: "start" | "complete" | "skip", itemId, positionMs, listenedMs, atMs }
+  if (event.type === "complete" && event.listenedMs! >= 30_000) await db.addPlayCount(event.itemId, event.id);
 });
 ```
 
 - `start`: a track started playing (once per play, not on every resume after a pause).
 - `complete`: it played to the end (repeat `one` counts each time round). `skip`: it was left before the end, with
   `positionMs` where.
+- `complete` and `skip` carry `listenedMs`: how long the track actually played this time, by the clock (pauses and
+  seeks add nothing), so a song sought to its end and played out isn't a listen. Since 1.16.0.
 - Only tracks with an `id` are logged. The newest 500 events are kept until the app picks them up.
 - `getPlaybackEvents()` / `acknowledgePlaybackEvents(ids)` are the lower-level versions of `onPlaybackEvent`.
 

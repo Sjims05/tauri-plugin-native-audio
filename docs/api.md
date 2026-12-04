@@ -195,6 +195,7 @@ type NativeAudioPlaybackEvent = {
   type: "start" | "complete" | "skip";
   itemId: number;
   positionMs: number;
+  listenedMs?: number; // complete and skip: how long it actually played (seeks add none)
   atMs: number;
 };
 

@@ -142,6 +142,12 @@ impl DesktopAudio {
         t.position = status.position_secs;
         t.duration = status.duration_secs.unwrap_or(t.duration);
         let playing = status.playing && !status.ended && !status.loading;
+        // The time it actually plays, by the clock (a seek adds none).
+        match (playing, t.listening_since) {
+            (true, None) => t.listening_since = Some(Instant::now()),
+            (false, Some(_)) => t.stop_listening(),
+            _ => {}
+        }
 
         // The last track of the queue played to the end.
         if status.ended && !t.finished {
@@ -151,7 +157,7 @@ impl DesktopAudio {
             if playing && !t.started {
                 t.started = true;
                 if let Some(id) = t.item_id {
-                    out.push((PLAYBACK_EVENT, persist.record_event("start", id, (t.position * 1000.0) as i64)));
+                    out.push((PLAYBACK_EVENT, persist.record_event("start", id, (t.position * 1000.0) as i64, None)));
                 }
             }
             if t.started {
@@ -195,10 +201,11 @@ impl DesktopAudio {
     /// The current play is over: `completed` (played to the end) or skipped.
     pub(super) fn finish_play(&self, t: &mut Tracking, queue: &Queue, persist: &mut Persist, completed: bool, track_progress: bool, out: &mut Vec<(&'static str, Value)>) {
         t.finished = true;
+        t.stop_listening();
         let position = if completed { t.duration.max(t.position) } else { t.position };
         let position_ms = (position * 1000.0) as i64;
         if let Some(id) = t.item_id {
-            out.push((PLAYBACK_EVENT, persist.record_event(if completed { "complete" } else { "skip" }, id, position_ms)));
+            out.push((PLAYBACK_EVENT, persist.record_event(if completed { "complete" } else { "skip" }, id, position_ms, Some((t.listened * 1000.0) as i64))));
             if track_progress {
                 persist.record_progress(id, position_ms, (t.duration * 1000.0) as i64, completed);
             }
@@ -306,6 +313,18 @@ pub(super) struct Tracking {
     progress_saved: Option<Instant>,
     position_saved: Option<Instant>,
     saved_position: Option<(usize, f64)>,
+    /// Seconds this play has actually played (seeks add none), and since when it's been playing.
+    listened: f64,
+    listening_since: Option<Instant>,
+}
+
+impl Tracking {
+    /// Adds the time it has been playing to `listened`.
+    fn stop_listening(&mut self) {
+        if let Some(since) = self.listening_since.take() {
+            self.listened += since.elapsed().as_secs_f64();
+        }
+    }
 }
 
 /// Counts the current play towards the tracked lists whose countAfterSeconds it reached

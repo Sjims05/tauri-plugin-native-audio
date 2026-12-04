@@ -290,6 +290,11 @@ export type NativeAudioPlaybackEvent = {
   itemId: number;
   /** Position in the track when it happened. */
   positionMs: number;
+  /**
+   * `complete` and `skip`: how long the track actually played, by the clock (seeking adds nothing). Missing in
+   * events from before 1.16.0.
+   */
+  listenedMs?: number;
   atMs: number;
 };
 
