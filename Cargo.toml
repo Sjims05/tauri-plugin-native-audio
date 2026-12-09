@@ -1,6 +1,6 @@
 [package]
 name = "tauri-plugin-native-audio"
-version = "1.16.0"
+version = "1.17.0"
 edition = "2021"
 rust-version = "1.85"
 build = "build.rs"
@@ -24,7 +24,7 @@ default = ["mobile", "desktop"]
 # Android (Media3) and iOS (AVPlayer).
 mobile = []
 # Windows, macOS, Linux: a gapless Rust player (symphonia decoding, cpal output).
-desktop = ["dep:symphonia", "dep:cpal", "dep:rubato", "dep:rtrb", "dep:souvlaki"]
+desktop = ["dep:symphonia", "dep:cpal", "dep:rubato", "dep:rtrb", "dep:souvlaki", "dep:image"]
 
 [dependencies]
 tauri = { version = "2.10.2", features = [] }
@@ -38,6 +38,8 @@ cpal = { version = "0.18", optional = true }
 rubato = { version = "0.16", optional = true }
 rtrb = { version = "0.3", optional = true }
 souvlaki = { version = "0.8", optional = true, default-features = false, features = ["use_zbus"] }
+# A WebP cover written out as a JPEG for the system's media controls (Windows' don't show WebP).
+image = { version = "0.25", optional = true, default-features = false, features = ["webp", "jpeg"] }
 
 [build-dependencies]
 tauri-plugin = { version = "2.5.3", features = ["build"] }

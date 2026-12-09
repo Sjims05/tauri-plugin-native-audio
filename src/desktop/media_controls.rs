@@ -195,7 +195,13 @@ fn set_metadata(controls: &mut MediaControls, info: &TrackInfo, covers: &mut Cov
     let album = tags.album.unwrap_or_default();
     let cover = match &info.artwork_url {
         Some(url) if url.starts_with("http://") || url.starts_with("https://") => Some(url.clone()),
-        Some(local) => Some(file_url(&to_path(local))),
+        Some(local) => {
+            let path = to_path(local);
+            // Windows' media controls don't show WebP: a JPEG of it instead.
+            let webp = path.extension().is_some_and(|e| e.eq_ignore_ascii_case("webp"));
+            let shown = if webp { std::fs::read(&path).ok().and_then(|b| as_jpeg(&b)).and_then(|j| covers.write(info.key, &j, "image/jpeg")) } else { None };
+            Some(file_url(&shown.unwrap_or(path)))
+        }
         None => tags.cover.and_then(|(data, media_type)| covers.write(info.key, &data, &media_type)).map(|p| file_url(&p)),
     };
     controls
@@ -217,6 +223,14 @@ fn file_url(path: &Path) -> String {
     } else {
         format!("file://{}", path.display())
     }
+}
+
+/// A picture as a JPEG (for the controls, which may not read its own type). None when it can't be read.
+fn as_jpeg(bytes: &[u8]) -> Option<Vec<u8>> {
+    let image = image::load_from_memory(bytes).ok()?;
+    let mut out = Vec::new();
+    image::codecs::jpeg::JpegEncoder::new_with_quality(&mut out, 90).encode_image(&image.to_rgb8()).ok()?;
+    Some(out)
 }
 
 /// Embedded covers written out for the controls (they take a file, not bytes). One at a time.
@@ -247,5 +261,24 @@ impl Drop for CoverFiles {
         if let Some(path) = self.current.take() {
             let _ = std::fs::remove_file(path);
         }
+    }
+}
+
+#[cfg(test)]
+mod cover_tests {
+    use super::*;
+
+    #[test]
+    fn a_webp_cover_goes_to_the_controls_as_a_jpeg() {
+        let picture = image::RgbImage::from_pixel(64, 48, image::Rgb([200, 40, 10]));
+        let mut webp = Vec::new();
+        image::DynamicImage::ImageRgb8(picture).write_to(&mut std::io::Cursor::new(&mut webp), image::ImageFormat::WebP).unwrap();
+        let jpeg = as_jpeg(&webp).unwrap();
+        assert_eq!(image::guess_format(&jpeg).unwrap(), image::ImageFormat::Jpeg);
+        assert_eq!(image::load_from_memory(&jpeg).unwrap().width(), 64);
+        let mut covers = CoverFiles::default();
+        let path = covers.write(7, &jpeg, "image/jpeg").unwrap();
+        assert!(path.extension().is_some_and(|e| e == "jpg") && path.is_file());
+        assert!(as_jpeg(b"not a picture").is_none());
     }
 }
